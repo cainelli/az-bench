@@ -1,0 +1,1 @@
+ALTER TABLE benchmark_jobs ADD COLUMN IF NOT EXISTS pod_az VARCHAR(50);

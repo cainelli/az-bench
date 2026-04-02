@@ -1,0 +1,688 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DB Benchmark — Cross-AZ Throughput</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0f172a; color: #e2e8f0; padding: 1.5rem 2rem; max-width: 1500px; margin: 0 auto; }
+        h1 { margin-bottom: 1.5rem; font-size: 1.5rem; font-weight: 700; color: #f1f5f9; letter-spacing: -0.02em; }
+        h2 { margin-bottom: 1rem; font-size: 1.1rem; font-weight: 600; color: #f1f5f9; }
+        h3 { margin-bottom: 0.5rem; font-size: 0.9rem; color: #94a3b8; }
+        .card { background: #1e293b; border-radius: 12px; padding: 1.5rem; border: 1px solid #334155; margin-bottom: 1.5rem; }
+        .card-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; }
+        .card-header h2 { margin-bottom: 0; }
+        .form-row { display: flex; gap: 1rem; align-items: end; }
+        label.field-label { display: block; font-weight: 600; margin-bottom: 0.3rem; font-size: 0.85rem; color: #94a3b8; }
+        input[type="number"] { padding: 0.5rem 0.75rem; border: 1px solid #475569; border-radius: 6px; font-size: 1rem; width: 160px; background: #0f172a; color: #e2e8f0; }
+        input[type="number"]:focus { border-color: #3b82f6; outline: none; box-shadow: 0 0 0 2px rgba(59,130,246,0.25); }
+        button { padding: 0.5rem 1.2rem; border: none; border-radius: 6px; font-size: 0.9rem; cursor: pointer; font-weight: 500; transition: all 0.15s; }
+        .btn-primary { background: #3b82f6; color: #fff; }
+        .btn-primary:hover { background: #2563eb; box-shadow: 0 0 12px rgba(59,130,246,0.3); }
+        .btn-danger { background: rgba(239,68,68,0.15); color: #f87171; font-size: 0.8rem; padding: 0.3rem 0.8rem; border: 1px solid rgba(239,68,68,0.3); }
+        .btn-danger:hover { background: rgba(239,68,68,0.25); }
+        .btn-warning { background: rgba(245,158,11,0.15); color: #fbbf24; font-size: 0.85rem; border: 1px solid rgba(245,158,11,0.3); }
+        .btn-warning:hover { background: rgba(245,158,11,0.25); }
+        .table-wrap { overflow-x: auto; }
+        table { width: 100%; border-collapse: collapse; white-space: nowrap; }
+        th, td { text-align: left; padding: 0.6rem 0.75rem; border-bottom: 1px solid #334155; font-size: 0.82rem; }
+        th { background: #162031; font-weight: 600; color: #94a3b8; text-transform: uppercase; font-size: 0.7rem; letter-spacing: 0.05em; }
+        tr:hover { background: rgba(51,65,85,0.3); }
+        td.right, th.right { text-align: right; }
+        .progress-bar { background: #334155; border-radius: 6px; height: 20px; overflow: hidden; min-width: 100px; }
+        .progress-fill { height: 100%; transition: width 0.3s; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 0.7rem; font-weight: 600; }
+        .fill-write { background: linear-gradient(90deg, #2563eb, #3b82f6); }
+        .fill-read { background: linear-gradient(90deg, #059669, #10b981); }
+        .badge { padding: 0.2rem 0.6rem; border-radius: 4px; font-size: 0.72rem; font-weight: 600; display: inline-block; letter-spacing: 0.02em; }
+        .status-RUNNING { background: rgba(59,130,246,0.15); color: #60a5fa; border: 1px solid rgba(59,130,246,0.3); }
+        .status-COMPLETED { background: rgba(16,185,129,0.15); color: #34d399; border: 1px solid rgba(16,185,129,0.3); }
+        .status-FAILED { background: rgba(239,68,68,0.15); color: #f87171; border: 1px solid rgba(239,68,68,0.3); cursor: help; position: relative; }
+        .error-row { background: rgba(239,68,68,0.08); }
+        .error-row td { color: #f87171; font-size: 0.8rem; white-space: normal; word-break: break-word; padding: 0.3rem 0.75rem; }
+        .status-CANCELLED { background: rgba(245,158,11,0.15); color: #fbbf24; border: 1px solid rgba(245,158,11,0.3); }
+        .status-PENDING { background: rgba(148,163,184,0.1); color: #94a3b8; border: 1px solid rgba(148,163,184,0.2); }
+        .phase-LATENCY { color: #a78bfa; }
+        .phase-WRITING { color: #60a5fa; }
+        .phase-READING { color: #34d399; }
+        .phase-DONE { color: #34d399; }
+        .phase-PENDING { color: #64748b; }
+        .throughput { font-family: 'JetBrains Mono', 'SF Mono', monospace; font-size: 0.8rem; }
+        .throughput .rate { font-weight: 600; color: #f1f5f9; }
+        .throughput .unit { color: #64748b; }
+        .empty { color: #64748b; padding: 2rem; text-align: center; }
+        .pod-online { color: #34d399; }
+        .pod-stale { color: #f87171; }
+        .current-pod { font-weight: 600; color: #60a5fa; }
+        .request-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem; }
+        .request-card { border: 1px solid #334155; border-radius: 10px; padding: 1rem 1.25rem; margin-bottom: 1rem; background: #162031; }
+        .best-value { background: rgba(16,185,129,0.15); font-weight: 700; color: #34d399; }
+        .db-size-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1rem; }
+        .db-size-card { border: 1px solid #334155; border-radius: 8px; padding: 1rem; background: #162031; }
+        .db-size-card h3 { font-size: 0.8rem; color: #64748b; margin-bottom: 0.5rem; }
+        .db-size-total { font-size: 1.5rem; font-weight: 700; font-family: 'JetBrains Mono', monospace; color: #f1f5f9; }
+        .db-size-detail { font-size: 0.8rem; color: #64748b; margin-top: 0.3rem; }
+        .collapsible { cursor: pointer; user-select: none; color: #94a3b8; font-size: 0.9rem; }
+        .collapsible::before { content: '▸ '; }
+        .collapsible.open::before { content: '▾ '; }
+        .collapsible:hover { color: #e2e8f0; }
+        .conn-config { display: none; margin-top: 0.8rem; }
+        .conn-config.show { display: block; }
+        .conn-config .form-row { margin-bottom: 0.5rem; }
+        input[type="text"].config-input { padding: 0.5rem; border: 1px solid #475569; border-radius: 6px; font-size: 0.85rem; width: 100%; font-family: 'JetBrains Mono', monospace; background: #0f172a; color: #e2e8f0; }
+        input[type="text"].config-input:focus { border-color: #3b82f6; outline: none; box-shadow: 0 0 0 2px rgba(59,130,246,0.25); }
+        .latency { font-family: 'JetBrains Mono', monospace; font-size: 0.8rem; color: #94a3b8; }
+        .config-badge { font-size: 0.7rem; background: rgba(139,92,246,0.15); color: #a78bfa; padding: 0.15rem 0.5rem; border-radius: 4px; margin-left: 0.5rem; cursor: help; position: relative; border: 1px solid rgba(139,92,246,0.3); }
+        .config-badge:hover .config-tooltip { display: block; }
+        .config-tooltip { display: none; position: absolute; top: 1.8rem; left: 0; background: #0f172a; color: #e2e8f0; padding: 0.6rem 0.8rem; border-radius: 6px; font-size: 0.75rem; font-family: 'JetBrains Mono', monospace; white-space: pre-wrap; word-break: break-all; min-width: 300px; max-width: 500px; z-index: 10; box-shadow: 0 8px 24px rgba(0,0,0,0.5); line-height: 1.5; border: 1px solid #334155; }
+        .plugin-list { display: flex; flex-direction: column; gap: 0; margin-bottom: 0.8rem; border: 1px solid #334155; border-radius: 8px; overflow: hidden; }
+        .plugin-row { display: flex; align-items: center; padding: 0.5rem 0.75rem; border-bottom: 1px solid #1e293b; gap: 0.75rem; transition: background 0.15s; }
+        .plugin-row:last-child { border-bottom: none; }
+        .plugin-row:hover { background: rgba(51,65,85,0.3); }
+        .plugin-row.active { background: rgba(59,130,246,0.1); }
+        .plugin-row input[type="checkbox"] { margin: 0; flex-shrink: 0; accent-color: #3b82f6; }
+        .plugin-name { font-family: 'JetBrains Mono', monospace; font-size: 0.82rem; font-weight: 600; min-width: 200px; color: #e2e8f0; }
+        .plugin-desc { color: #64748b; font-size: 0.8rem; flex: 1; }
+        .plugin-params { flex: 1; max-width: 350px; }
+        .plugin-params input { width: 100%; padding: 0.35rem 0.5rem; border: 1px solid #475569; border-radius: 4px; font-size: 0.8rem; font-family: 'JetBrains Mono', monospace; background: #0f172a; color: #e2e8f0; display: none; }
+        .plugin-params input:focus { border-color: #3b82f6; outline: none; }
+        .plugin-row.active .plugin-params input { display: block; }
+        .config-section { margin-bottom: 1rem; }
+        .config-section h3 { font-size: 0.85rem; margin-bottom: 0.5rem; color: #94a3b8; }
+        .config-divider { border: none; border-top: 1px solid #334155; margin: 0.8rem 0; }
+        .notes-area { width: 100%; min-height: 2rem; padding: 0.4rem 0.6rem; border: 1px solid #334155; border-radius: 6px; font-size: 0.8rem; font-family: inherit; resize: vertical; background: #0f172a; color: #94a3b8; }
+        .notes-area:focus { border-color: #3b82f6; outline: none; color: #e2e8f0; }
+        .notes-row { margin-top: 0.5rem; }
+        .az-label { color: #64748b; font-size: 0.78rem; }
+        /* Live indicator */
+        .live-indicator { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.75rem; color: #64748b; margin-left: 0.75rem; }
+        .live-indicator.active { color: #34d399; }
+        .live-dot { width: 7px; height: 7px; border-radius: 50%; background: #64748b; }
+        .live-indicator.active .live-dot { background: #34d399; animation: pulse 2s ease-in-out infinite; }
+        @keyframes pulse { 0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(52,211,153,0.4); } 50% { opacity: 0.6; box-shadow: 0 0 0 4px rgba(52,211,153,0); } }
+        /* Toast notifications */
+        .toast-container { position: fixed; bottom: 1.5rem; right: 1.5rem; z-index: 1000; display: flex; flex-direction: column; gap: 0.5rem; }
+        .toast { padding: 0.6rem 1rem; border-radius: 8px; font-size: 0.82rem; font-weight: 500; color: #f1f5f9; box-shadow: 0 8px 24px rgba(0,0,0,0.4); animation: toastIn 0.3s ease-out, toastOut 0.3s ease-in 3.7s forwards; max-width: 360px; border: 1px solid transparent; }
+        .toast-success { background: #162031; border-color: rgba(16,185,129,0.4); }
+        .toast-error { background: #162031; border-color: rgba(239,68,68,0.4); }
+        .toast-info { background: #162031; border-color: rgba(59,130,246,0.4); }
+        @keyframes toastIn { from { opacity: 0; transform: translateY(1rem); } to { opacity: 1; transform: translateY(0); } }
+        @keyframes toastOut { from { opacity: 1; } to { opacity: 0; transform: translateY(-0.5rem); } }
+        /* Collapsible request cards */
+        .request-card.collapsed .table-wrap, .request-card.collapsed .notes-row { display: none; }
+        .request-toggle { cursor: pointer; user-select: none; }
+        .request-toggle::before { content: '▾ '; color: #64748b; }
+        .request-card.collapsed .request-toggle::before { content: '▸ '; }
+        /* Relative time */
+        .rel-time { cursor: default; border-bottom: 1px dotted #475569; }
+    </style>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⚡</text></svg>">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+</head>
+<body>
+    <h1>DB Benchmark <span style="color:#64748b;font-weight:400">&mdash;</span> <span style="color:#94a3b8;font-weight:400">Cross-AZ Throughput</span></h1>
+
+    <div class="card">
+        <h2>Registered Pods</h2>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Pod</th>
+                        <th>Node</th>
+                        <th>Writer</th>
+                        <th>Reader</th>
+                        <th>Status</th>
+                        <th>Last Heartbeat</th>
+                    </tr>
+                </thead>
+                <tbody id="pods-table">
+                    <tr><td colspan="6" class="empty">Loading...</td></tr>
+
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-header">
+            <h2>Database Size</h2>
+            <button class="btn-warning" onclick="purgeAll()">Purge All Data</button>
+        </div>
+        <div class="db-size-grid" id="db-size-container">
+            <div class="empty">Loading...</div>
+        </div>
+    </div>
+
+    <div class="card">
+        <h2>Start Benchmark (All Pods)</h2>
+        <div class="form-row">
+            <div>
+                <label class="field-label" for="mb">Data size (MB)</label>
+                <input type="number" id="mb" min="1" step="1" value="100" />
+            </div>
+            <button class="btn-primary" onclick="startBenchmark()">Start Benchmark</button>
+        </div>
+        <div style="margin-top: 0.8rem;">
+            <span class="collapsible" id="config-toggle" onclick="toggleConfig()">Connection Config (optional)</span>
+            <div class="conn-config" id="conn-config">
+                <div class="config-section">
+                    <h3>AWS JDBC Wrapper Plugins</h3>
+                    <div class="plugin-list">
+                        <label class="plugin-row" data-plugin="fastestResponseStrategy">
+                            <input type="checkbox" name="plugin" value="fastestResponseStrategy" onchange="togglePluginRow(this)">
+                            <span class="plugin-name">fastestResponseStrategy</span>
+                            <span class="plugin-desc">Route to fastest responding host</span>
+                            <span class="plugin-params"><input type="text" name="plugin-params" placeholder="e.g. responseMeasurementIntervalMs=30000"></span>
+                        </label>
+                        <label class="plugin-row" data-plugin="readWriteSplitting">
+                            <input type="checkbox" name="plugin" value="readWriteSplitting" onchange="togglePluginRow(this)">
+                            <span class="plugin-name">readWriteSplitting</span>
+                            <span class="plugin-desc">Split reads to reader, writes to writer</span>
+                            <span class="plugin-params"><input type="text" name="plugin-params" placeholder="e.g. readerHostSelectorStrategy=roundRobin"></span>
+                        </label>
+                        <label class="plugin-row" data-plugin="srw">
+                            <input type="checkbox" name="plugin" value="srw" onchange="togglePluginRow(this)">
+                            <span class="plugin-name">srw</span>
+                            <span class="plugin-desc">Simple read/write splitting (lighter)</span>
+                            <span class="plugin-params"><input type="text" name="plugin-params" placeholder="params"></span>
+                        </label>
+                        <label class="plugin-row" data-plugin="failover2">
+                            <input type="checkbox" name="plugin" value="failover2" onchange="togglePluginRow(this)">
+                            <span class="plugin-name">failover2</span>
+                            <span class="plugin-desc">Automatic failover to new writer</span>
+                            <span class="plugin-params"><input type="text" name="plugin-params" placeholder="e.g. failoverTimeoutMs=60000"></span>
+                        </label>
+                        <label class="plugin-row" data-plugin="efm2">
+                            <input type="checkbox" name="plugin" value="efm2" onchange="togglePluginRow(this)">
+                            <span class="plugin-name">efm2</span>
+                            <span class="plugin-desc">Enhanced failure monitoring v2</span>
+                            <span class="plugin-params"><input type="text" name="plugin-params" placeholder="e.g. failureDetectionTime=5000"></span>
+                        </label>
+                        <label class="plugin-row" data-plugin="auroraConnectionTracker">
+                            <input type="checkbox" name="plugin" value="auroraConnectionTracker" onchange="togglePluginRow(this)">
+                            <span class="plugin-name">auroraConnectionTracker</span>
+                            <span class="plugin-desc">Track Aurora connections for faster cleanup</span>
+                            <span class="plugin-params"><input type="text" name="plugin-params" placeholder="params"></span>
+                        </label>
+                        <label class="plugin-row" data-plugin="initialConnection">
+                            <input type="checkbox" name="plugin" value="initialConnection" onchange="togglePluginRow(this)">
+                            <span class="plugin-name">initialConnection</span>
+                            <span class="plugin-desc">Smart initial connection strategy</span>
+                            <span class="plugin-params"><input type="text" name="plugin-params" placeholder="params"></span>
+                        </label>
+                        <label class="plugin-row" data-plugin="executionTime">
+                            <input type="checkbox" name="plugin" value="executionTime" onchange="togglePluginRow(this)">
+                            <span class="plugin-name">executionTime</span>
+                            <span class="plugin-desc">Measure query execution time</span>
+                            <span class="plugin-params"><input type="text" name="plugin-params" placeholder="params"></span>
+                        </label>
+                        <label class="plugin-row" data-plugin="connectTime">
+                            <input type="checkbox" name="plugin" value="connectTime" onchange="togglePluginRow(this)">
+                            <span class="plugin-name">connectTime</span>
+                            <span class="plugin-desc">Measure connection establishment time</span>
+                            <span class="plugin-params"><input type="text" name="plugin-params" placeholder="params"></span>
+                        </label>
+                        <label class="plugin-row" data-plugin="logQuery">
+                            <input type="checkbox" name="plugin" value="logQuery" onchange="togglePluginRow(this)">
+                            <span class="plugin-name">logQuery</span>
+                            <span class="plugin-desc">Log executed queries</span>
+                            <span class="plugin-params"><input type="text" name="plugin-params" placeholder="params"></span>
+                        </label>
+                    </div>
+                </div>
+                <hr class="config-divider">
+                <div class="config-section">
+                    <h3>Additional JDBC Params (manual)</h3>
+                    <div class="form-row">
+                        <div style="flex:1">
+                            <label class="field-label" for="writer-params">Writer</label>
+                            <input type="text" class="config-input" id="writer-params" placeholder="e.g. connectTimeout=5&socketTimeout=30" />
+                        </div>
+                    </div>
+                    <div class="form-row" style="margin-top:0.4rem">
+                        <div style="flex:1">
+                            <label class="field-label" for="reader-params">Reader</label>
+                            <input type="text" class="config-input" id="reader-params" placeholder="e.g. connectTimeout=5&socketTimeout=30" />
+                        </div>
+                    </div>
+                </div>
+                <p style="font-size: 0.75rem; color: #6b7280; margin-top: 0.3rem;">
+                    Selected plugins are added as <code>wrapperPlugins=...</code>. Additional params are appended to the JDBC URL. Each benchmark creates a temporary connection pool.
+                </p>
+            </div>
+        </div>
+        <p style="margin-top: 0.5rem; font-size: 0.8rem; color: #6b7280;">
+            All registered pods will automatically pick up the benchmark and run it concurrently.
+        </p>
+    </div>
+
+    <div class="card">
+        <h2>Benchmark Results<span class="live-indicator" id="live-indicator"><span class="live-dot"></span>Live</span></h2>
+        <div id="results-container">
+            <div class="empty">No benchmarks yet</div>
+        </div>
+    </div>
+
+    <div class="toast-container" id="toast-container"></div>
+
+    <script>
+        let pollInterval = null;
+        let currentPod = null;
+        let previousJobStatuses = {};
+        let collapsedRequests = new Set();
+
+        function formatRelativeTime(dateStr) {
+            const date = new Date(dateStr);
+            const now = Date.now();
+            const diffMs = now - date.getTime();
+            const diffSec = Math.floor(diffMs / 1000);
+            const diffMin = Math.floor(diffSec / 60);
+            const diffHr = Math.floor(diffMin / 60);
+            const fullDate = date.toLocaleString();
+            // Older than 24h: show full date
+            if (diffMs > 86400000) return fullDate;
+            let rel;
+            if (diffSec < 10) rel = 'just now';
+            else if (diffSec < 60) rel = diffSec + 's ago';
+            else if (diffMin < 60) rel = diffMin + 'm ago';
+            else rel = diffHr + 'h ' + (diffMin % 60) + 'm ago';
+            return `<span class="rel-time" title="${fullDate}">${rel}</span>`;
+        }
+
+        function showToast(message, type = 'info') {
+            const container = document.getElementById('toast-container');
+            const toast = document.createElement('div');
+            toast.className = 'toast toast-' + type;
+            toast.textContent = message;
+            container.appendChild(toast);
+            setTimeout(() => toast.remove(), 4000);
+        }
+
+        function updateLiveIndicator(active) {
+            const el = document.getElementById('live-indicator');
+            if (active) el.classList.add('active');
+            else el.classList.remove('active');
+        }
+
+        function toggleRequestCard(requestId) {
+            if (collapsedRequests.has(requestId)) {
+                collapsedRequests.delete(requestId);
+                collapsedRequests.add('_expanded_' + requestId); // prevent auto-collapse
+            } else {
+                collapsedRequests.add(requestId);
+                collapsedRequests.delete('_expanded_' + requestId);
+            }
+            const card = document.getElementById('req-' + requestId);
+            if (card) card.classList.toggle('collapsed');
+        }
+
+        async function loadPodInfo() {
+            try {
+                const res = await fetch('/api/pod-info');
+                currentPod = await res.json();
+            } catch (e) { console.error('Failed to load pod info', e); }
+        }
+
+        async function loadPods() {
+            try {
+                const res = await fetch('/api/pods');
+                const pods = await res.json();
+                const tbody = document.getElementById('pods-table');
+                if (pods.length === 0) {
+                    tbody.innerHTML = '<tr><td colspan="6" class="empty">No pods registered</td></tr>';
+                    return;
+                }
+                tbody.innerHTML = pods.map(pod => {
+                    const heartbeat = new Date(pod.lastHeartbeat);
+                    const ageMs = Date.now() - heartbeat.getTime();
+                    const isOnline = ageMs < 60000;
+                    const isCurrent = currentPod && pod.podName === currentPod.podName;
+                    const writerSameAz = pod.podAvailabilityZone && pod.dbAvailabilityZone && pod.podAvailabilityZone === pod.dbAvailabilityZone;
+                    const writerCrossAz = pod.podAvailabilityZone && pod.dbAvailabilityZone && pod.podAvailabilityZone !== pod.dbAvailabilityZone;
+                    const readerSameAz = pod.podAvailabilityZone && pod.readerDbAvailabilityZone && pod.podAvailabilityZone === pod.readerDbAvailabilityZone;
+                    const readerCrossAz = pod.podAvailabilityZone && pod.readerDbAvailabilityZone && pod.podAvailabilityZone !== pod.readerDbAvailabilityZone;
+                    const podAzLabel = pod.podAvailabilityZone ? ' (' + pod.podAvailabilityZone + ')' : '';
+                    const writerAzLabel = pod.dbAvailabilityZone ? ' (' + pod.dbAvailabilityZone + ')' : '';
+                    const readerAzLabel = pod.readerDbAvailabilityZone ? ' (' + pod.readerDbAvailabilityZone + ')' : '';
+                    const writeIcon = writerSameAz ? ' ✅' : (writerCrossAz ? ' 🔀' : '');
+                    const readIcon = readerSameAz ? ' ✅' : (readerCrossAz ? ' 🔀' : '');
+                    return `<tr>
+                        <td class="${isCurrent ? 'current-pod' : ''}">${pod.podName}${isCurrent ? ' (you)' : ''}${podAzLabel}</td>
+                        <td>${pod.nodeName || '-'}</td>
+                        <td>${(pod.auroraInstanceId || '-')} (${pod.dbServerAddr || '?'})${writerAzLabel}${writeIcon}</td>
+                        <td>${(pod.readerAuroraInstanceId || '-')} (${pod.readerDbServerAddr || '?'})${readerAzLabel}${readIcon}</td>
+                        <td class="${isOnline ? 'pod-online' : 'pod-stale'}">${isOnline ? 'Online' : 'Stale'}</td>
+                        <td>${formatRelativeTime(pod.lastHeartbeat)}</td>
+                    </tr>`;
+                }).join('');
+            } catch (e) { console.error('Failed to load pods', e); }
+        }
+
+        async function loadDbSize() {
+            try {
+                const res = await fetch('/api/db-size');
+                const data = await res.json();
+                const container = document.getElementById('db-size-container');
+
+                const tables = data.tables || [];
+                const tableRows = tables.map(t =>
+                    `<tr><td>${t.tableName}</td><td class="right">${t.totalSize}</td><td class="right">${Number(t.rowCount).toLocaleString()}</td></tr>`
+                ).join('');
+
+                container.innerHTML = `
+                    <div class="db-size-card">
+                        <h3>Seen from: ${data.podName || 'unknown'} &rarr; ${data.dbInstanceAddr || '?'}</h3>
+                        <div class="db-size-total">${data.databaseSize || '?'}</div>
+                        <div class="db-size-detail">Total database size (app tables: ${data.appTablesSize || '?'})</div>
+                    </div>
+                    <div class="db-size-card">
+                        <h3>Table Breakdown</h3>
+                        <table>
+                            <thead><tr><th>Table</th><th class="right">Size</th><th class="right">Rows</th></tr></thead>
+                            <tbody>${tableRows || '<tr><td colspan="3" class="empty">No tables</td></tr>'}</tbody>
+                        </table>
+                    </div>
+                `;
+            } catch (e) { console.error('Failed to load DB size', e); }
+        }
+
+        async function purgeAll() {
+            if (!confirm('This will delete ALL benchmark data (jobs, requests, and data records). Continue?')) return;
+            await fetch('/api/purge', { method: 'POST' });
+            loadDbSize();
+            refreshResults();
+        }
+
+        function toggleConfig() {
+            const toggle = document.getElementById('config-toggle');
+            const panel = document.getElementById('conn-config');
+            toggle.classList.toggle('open');
+            panel.classList.toggle('show');
+        }
+
+        function togglePluginRow(checkbox) {
+            const row = checkbox.closest('.plugin-row');
+            if (checkbox.checked) {
+                row.classList.add('active');
+                // fastestResponseStrategy requires readWriteSplitting with readerHostSelectorStrategy=fastestResponse
+                if (checkbox.value === 'fastestResponseStrategy') {
+                    const rwsRow = document.querySelector('.plugin-row[data-plugin="readWriteSplitting"]');
+                    const rwsCb = rwsRow.querySelector('input[name="plugin"]');
+                    if (!rwsCb.checked) {
+                        rwsCb.checked = true;
+                        rwsRow.classList.add('active');
+                    }
+                    const rwsParams = rwsRow.querySelector('input[name="plugin-params"]');
+                    if (!rwsParams.value.includes('readerHostSelectorStrategy')) {
+                        rwsParams.value = rwsParams.value ? rwsParams.value + '&readerHostSelectorStrategy=fastestResponse' : 'readerHostSelectorStrategy=fastestResponse';
+                    }
+                }
+            } else {
+                row.classList.remove('active');
+                row.querySelector('input[name="plugin-params"]').value = '';
+            }
+        }
+
+        function getSelectedPlugins() {
+            return Array.from(document.querySelectorAll('input[name="plugin"]:checked'))
+                .map(cb => cb.value);
+        }
+
+        function getPluginParams() {
+            const params = [];
+            document.querySelectorAll('.plugin-row.active').forEach(row => {
+                const paramInput = row.querySelector('input[name="plugin-params"]');
+                if (paramInput && paramInput.value.trim()) {
+                    params.push(paramInput.value.trim());
+                }
+            });
+            return params.join('&');
+        }
+
+        function buildParams(manualParams, plugins, pluginParams) {
+            let parts = [];
+            if (plugins.length > 0) {
+                parts.push('wrapperPlugins=' + plugins.join(','));
+            }
+            if (pluginParams) {
+                parts.push(pluginParams);
+            }
+            if (manualParams) {
+                parts.push(manualParams);
+            }
+            return parts.join('&');
+        }
+
+        async function startBenchmark() {
+            const mb = parseFloat(document.getElementById('mb').value);
+            if (!mb || mb <= 0) { alert('Enter a valid MB amount'); return; }
+            const gb = mb / 1024;
+            const plugins = getSelectedPlugins();
+            const pluginParams = getPluginParams();
+            const writerManual = document.getElementById('writer-params').value.trim();
+            const readerManual = document.getElementById('reader-params').value.trim();
+            const writerParams = buildParams(writerManual, plugins, pluginParams);
+            const readerParams = buildParams(readerManual, plugins, pluginParams);
+            let connectionConfig = null;
+            if (writerParams || readerParams) {
+                connectionConfig = JSON.stringify({ writerParams, readerParams });
+            }
+            await fetch('/api/benchmark', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ gigabytes: gb, connectionConfig })
+            });
+            refreshResults();
+            ensurePolling();
+        }
+
+        async function cancelRequest(requestId) {
+            await fetch('/api/benchmark/' + requestId, { method: 'DELETE' });
+            refreshResults();
+        }
+
+        async function deleteRequest(requestId) {
+            if (!confirm('Delete this benchmark run and all its data?')) return;
+            await fetch('/api/benchmark/' + requestId + '/delete', { method: 'DELETE' });
+            refreshResults();
+            loadDbSize();
+        }
+
+        let notesTimers = {};
+        function onNotesChange(requestId, el) {
+            clearTimeout(notesTimers[requestId]);
+            notesTimers[requestId] = setTimeout(() => {
+                fetch('/api/benchmark/' + requestId + '/notes', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ notes: el.value })
+                });
+            }, 800);
+        }
+
+        function fmtThroughput(rowsPerSec, mbPerSec, durationMs) {
+            if (parseFloat(rowsPerSec) === 0 && parseFloat(mbPerSec) === 0) return '-';
+            const dur = durationMs > 0 ? ` (${(durationMs / 1000).toFixed(1)}s)` : '';
+            return `<span class="rate">${Number(rowsPerSec).toLocaleString()}</span> <span class="unit">rows/s</span> &middot; ` +
+                   `<span class="rate">${mbPerSec}</span> <span class="unit">MB/s</span>${dur}`;
+        }
+
+        function highlightBest(jobs, field) {
+            if (jobs.length <= 1) return {};
+            const vals = jobs.filter(j => j.status === 'COMPLETED').map(j => parseFloat(j[field]));
+            if (vals.length === 0) return {};
+            const best = Math.max(...vals);
+            const result = {};
+            jobs.forEach(j => {
+                if (j.status === 'COMPLETED' && parseFloat(j[field]) === best) {
+                    result[j.batchId] = true;
+                }
+            });
+            return result;
+        }
+
+        async function refreshResults() {
+            try {
+                const res = await fetch('/api/benchmarks');
+                const requests = await res.json();
+                const container = document.getElementById('results-container');
+
+                if (requests.length === 0) {
+                    container.innerHTML = '<div class="empty">No benchmarks yet</div>';
+                    return;
+                }
+
+                let hasActive = false;
+
+                // Track status changes for toasts
+                const newJobStatuses = {};
+                requests.forEach(req => {
+                    (req.jobs || []).forEach(job => {
+                        newJobStatuses[job.batchId] = job.status;
+                        const prev = previousJobStatuses[job.batchId];
+                        if (prev && prev !== job.status) {
+                            const shortPod = (job.podName || 'unknown').substring(0, 20);
+                            if (job.status === 'COMPLETED') showToast(`${shortPod} completed benchmark`, 'success');
+                            else if (job.status === 'FAILED') showToast(`${shortPod} benchmark failed`, 'error');
+                        }
+                    });
+                });
+                previousJobStatuses = newJobStatuses;
+
+                container.innerHTML = requests.map((req, idx) => {
+                    const jobs = req.jobs || [];
+                    const shortReqId = req.requestId.substring(0, 8);
+                    const time = formatRelativeTime(req.createdAt);
+                    const anyActive = jobs.length === 0 || jobs.some(j => j.status === 'RUNNING' || j.status === 'PENDING');
+                    if (anyActive) hasActive = true;
+                    // Auto-collapse completed runs (not the first/latest, not active)
+                    const allDone = jobs.length > 0 && jobs.every(j => j.status === 'COMPLETED' || j.status === 'FAILED' || j.status === 'CANCELLED');
+                    if (allDone && idx > 0 && !collapsedRequests.has('_expanded_' + req.requestId)) {
+                        if (!collapsedRequests.has('_seen_' + req.requestId)) {
+                            collapsedRequests.add('_seen_' + req.requestId);
+                            collapsedRequests.add(req.requestId);
+                        }
+                    }
+
+                    const bestWrite = highlightBest(jobs, 'writeRowsPerSecond');
+                    const bestRead = highlightBest(jobs, 'readRowsPerSecond');
+
+                    const cancelBtn = anyActive
+                        ? `<button class="btn-danger" onclick="cancelRequest('${req.requestId}')">Cancel All</button>`
+                        : '';
+                    const deleteBtn = !anyActive
+                        ? `<button class="btn-danger" onclick="deleteRequest('${req.requestId}')" style="margin-left:0.3rem">Delete</button>`
+                        : '';
+
+                    const rows = jobs.map(job => {
+                        const pct = parseFloat(job.progressPercent);
+                        const fillClass = job.phase === 'READING' ? 'fill-read' : (job.phase === 'LATENCY' ? 'fill-write' : 'fill-write');
+                        const isCurrent = currentPod && job.podName === currentPod.podName;
+                        const wClass = bestWrite[job.batchId] ? 'throughput best-value' : 'throughput';
+                        const rClass = bestRead[job.batchId] ? 'throughput best-value' : 'throughput';
+                        const dbAzLabel = job.dbAz ? ' (' + job.dbAz + ')' : '';
+                        const readDbAzLabel = job.readDbAz ? ' (' + job.readDbAz + ')' : '';
+                        const writeIcon = job.podAz && job.dbAz ? (job.podAz === job.dbAz ? ' ✅' : ' 🔀') : '';
+                        const readIcon = job.podAz && job.readDbAz ? (job.podAz === job.readDbAz ? ' ✅' : ' 🔀') : '';
+                        const wLatency = parseFloat(job.writerLatencyMs) > 0 ? job.writerLatencyMs + ' ms' : '-';
+                        const rLatency = parseFloat(job.readerLatencyMs) > 0 ? job.readerLatencyMs + ' ms' : '-';
+                        const podAzLabel = job.podAz ? ' (' + job.podAz + ')' : '';
+                        return `<tr>
+                            <td class="${isCurrent ? 'current-pod' : ''}">${(job.podName || '-') + podAzLabel}</td>
+                            <td>${(job.dbInstanceAddr || '-') + dbAzLabel + writeIcon}</td>
+                            <td>${(job.readDbInstanceAddr || '-') + readDbAzLabel + readIcon}</td>
+                            <td><span class="badge phase-${job.phase}">${job.phase}</span></td>
+                            <td><div class="progress-bar"><div class="progress-fill ${fillClass}" style="width:${pct}%">${pct}%</div></div></td>
+                            <td class="latency">${wLatency}</td>
+                            <td class="latency">${rLatency}</td>
+                            <td class="${wClass}">${fmtThroughput(job.writeRowsPerSecond, job.writeMbPerSecond, job.writeDurationMs)}</td>
+                            <td class="${rClass}">${fmtThroughput(job.readRowsPerSecond, job.readMbPerSecond, job.readDurationMs)}</td>
+                            <td><span class="badge status-${job.status}" ${job.error ? 'title="' + job.error.replace(/"/g, '&quot;') + '"' : ''}>${job.status}</span></td>
+                        </tr>${job.error ? `<tr class="error-row"><td colspan="10">${job.error}</td></tr>` : ''}`;
+                    }).join('');
+
+                    const waiting = jobs.length === 0
+                        ? '<tr><td colspan="10" class="empty">Waiting for pods to pick up...</td></tr>' : '';
+                    let configBadge = '';
+                    if (req.connectionConfig) {
+                        let tooltipText = '';
+                        try {
+                            const cc = JSON.parse(req.connectionConfig);
+                            if (cc.writerParams) tooltipText += 'Writer: ' + cc.writerParams + '\n';
+                            if (cc.readerParams) tooltipText += 'Reader: ' + cc.readerParams;
+                        } catch(e) {
+                            tooltipText = req.connectionConfig;
+                        }
+                        configBadge = `<span class="config-badge">custom config<span class="config-tooltip">${tooltipText.trim()}</span></span>`;
+                    }
+
+                    const isCollapsed = collapsedRequests.has(req.requestId);
+                    return `<div class="request-card${isCollapsed ? ' collapsed' : ''}" id="req-${req.requestId}">
+                        <div class="request-header">
+                            <h3><span class="request-toggle" onclick="toggleRequestCard('${req.requestId}')">Request ${shortReqId}...</span> &mdash; ${Math.round(req.gigabytes * 1024)} MB &mdash; ${time}${configBadge}</h3>
+                            <div>${cancelBtn}${deleteBtn}</div>
+                        </div>
+                        <div class="table-wrap">
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th>Pod</th>
+                                        <th>Write DB</th>
+                                        <th>Read DB</th>
+                                        <th>Phase</th>
+                                        <th>Progress</th>
+                                        <th>Writer Latency</th>
+                                        <th>Reader Latency</th>
+                                        <th>Write Throughput</th>
+                                        <th>Read Throughput</th>
+                                        <th>Status</th>
+                                    </tr>
+                                </thead>
+                                <tbody>${waiting}${rows}</tbody>
+                            </table>
+                        </div>
+                        <div class="notes-row">
+                            <textarea class="notes-area" placeholder="Add notes..." oninput="onNotesChange('${req.requestId}', this)">${req.notes || ''}</textarea>
+                        </div>
+                    </div>`;
+                }).join('');
+
+                updateLiveIndicator(hasActive);
+                if (!hasActive) stopPolling();
+            } catch (e) { console.error('Failed to refresh results', e); }
+        }
+
+        function ensurePolling() {
+            updateLiveIndicator(true);
+            if (!pollInterval) pollInterval = setInterval(() => {
+                refreshResults();
+                loadPods();
+                loadDbSize();
+            }, 2000);
+        }
+
+        function stopPolling() {
+            if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
+        }
+
+        async function init() {
+            await loadPodInfo();
+            loadPods();
+            loadDbSize();
+            await refreshResults();
+            // Auto-start polling if any benchmarks are active
+            const res = await fetch('/api/benchmarks');
+            const requests = await res.json();
+            const anyActive = requests.some(req => {
+                const jobs = req.jobs || [];
+                return jobs.length === 0 || jobs.some(j => j.status === 'RUNNING' || j.status === 'PENDING');
+            });
+            if (anyActive) ensurePolling();
+        }
+
+        init();
+    </script>
+</body>
+</html>

@@ -1,0 +1,35 @@
+replicaCount: 3
+
+image:
+  repository: cainelli/az-bench
+  tag: latest
+  pullPolicy: Always
+
+namespace: az-bench
+
+resources:
+  requests:
+    cpu: 500m
+    memory: 1Gi
+  limits:
+    cpu: "2"
+    memory: 2Gi
+
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: false
+  host: az-bench.example.com
+  gateway: istio-system/external-ingressgateway
+  annotations: {}
+
+db:
+  host: ""
+  readerHost: ""
+  port: "5432"
+  database: "azbench"
+  username: ""
+  password: ""
+  azMap: "{}"

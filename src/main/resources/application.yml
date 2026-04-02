@@ -1,0 +1,24 @@
+spring:
+  flyway:
+    enabled: true
+
+app:
+  datasource:
+    host: ${DB_HOST:localhost}
+    reader-host: ${DB_READER_HOST:}
+    port: ${DB_PORT:5432}
+    database: ${DB_NAME:azbench}
+    username: ${DB_USERNAME:postgres}
+    password: ${DB_PASSWORD:postgres}
+
+server:
+  port: 8080
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: always

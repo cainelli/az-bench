@@ -1,0 +1,2 @@
+ALTER TABLE benchmark_jobs ADD COLUMN IF NOT EXISTS db_az VARCHAR(50);
+ALTER TABLE benchmark_jobs ADD COLUMN IF NOT EXISTS read_db_az VARCHAR(50);
